@@ -1,0 +1,296 @@
+================================================================================
+From: sarah.chen@company.com
+To: dev-team@company.com
+Date: Monday 9:02 AM
+Subject: API rate limiting — urgent
+================================================================================
+
+Hi team,
+
+We are consistently hitting our 1,000 req/min cap with the Nexus data vendor
+during peak hours. Dashboard load times are degrading for all enterprise
+clients. I need this resolved before end of week.
+
+Options I can see:
+1. Request a limit increase from Nexus (we are already on Enterprise tier —
+   they may not budge without a contract renegotiation)
+2. Implement a client-side request queue to smooth our traffic
+3. Both
+
+James — you own the integration layer. Can you assess the effort for a queuing
+solution? We would likely need Redis for this. Marcus, what does infra
+capacity look like for a new Redis instance?
+
+This is blocking Client A and at least two other enterprise accounts.
+
+— Sarah
+
+================================================================================
+From: priya.sharma@company.com
+To: dev-team@company.com, sarah.chen@company.com
+Date: Monday 9:47 AM
+Subject: Client A — webhook migration
+================================================================================
+
+Separate but related —
+
+Client A is hammering our API at roughly 3,200 req/min. They are polling
+every few seconds for order status updates. We built webhook support six
+months ago specifically so clients would not need to do this.
+
+I have been asking their integration team to migrate for two months. At this
+point I think we need to mandate the switch. I am planning to send them a
+formal migration request by end of day today.
+
+James — can you confirm the webhook endpoint is stable and ready for a client
+migration commitment? I need something in writing by noon.
+
+Priya
+
+================================================================================
+From: james.miller@company.com
+To: dev-team@company.com
+CC: marcus.obi@company.com
+Date: Monday 10:15 AM
+Subject: RE: API rate limiting — urgent
+================================================================================
+
+Sarah,
+
+Queuing is doable. The integration layer already has a retry mechanism —
+extending it to a proper queue is 3–4 days of work.
+
+The dependency: we need a Redis instance for persistence. An in-memory queue
+works as a short-term patch but we lose enqueued requests on any pod restart.
+That is not acceptable in production.
+
+Marcus — is there any way to get a single Redis node on a fast-track?
+
+Side note: I have been meaning to write a proper rate limiting policy document
+for the team. Covers our approach, backoff strategies, client quota management,
+the works. Probably something we tackle in next sprint planning — not this week.
+
+James
+
+================================================================================
+From: marcus.obi@company.com
+To: dev-team@company.com, james.miller@company.com
+Date: Monday 10:58 AM
+Subject: RE: API rate limiting — urgent
+================================================================================
+
+James / Sarah,
+
+Bad timing. We are midway through a Kubernetes cluster migration — this is a
+board-level commitment and cannot slip.
+
+New Redis instance: minimum 2 weeks, realistically 3 if we want it with
+monitoring and failover included.
+
+If you can accept a single-node Redis with no HA and no monitoring, I can
+have that ready by end of this week. You would be accepting the risk that it
+goes down without alerting and takes your queue with it.
+
+Your call.
+
+Marcus
+
+================================================================================
+From: sarah.chen@company.com
+To: priya.sharma@company.com, james.miller@company.com
+Date: Monday 11:20 AM
+Subject: RE: Client A — webhook migration
+================================================================================
+
+Priya — HOLD on the migration request.
+
+I just reviewed Client A's master service agreement. Section 4.2 includes a
+clause guaranteeing them 5,000 req/min API access. If we push them to
+webhooks and they interpret that as us reducing their contracted API capacity,
+we may be in breach of the SLA.
+
+Legal needs to review before we send anything to Client A. I have pinged
+Diane but have not heard back yet.
+
+Do NOT send the migration request today. This could escalate into a contract
+dispute if Client A's legal team gets involved.
+
+Sarah
+
+================================================================================
+From: priya.sharma@company.com
+To: legal@company.com, sarah.chen@company.com
+CC: dev-team@company.com
+Date: Monday 12:05 PM
+Subject: FW: Client A — webhook migration
+================================================================================
+
+Diane / legal team,
+
+Forwarding internal context for urgent review. Key facts:
+
+- Client A is currently consuming ~3,200 req/min on our API
+- We are experiencing a platform-wide rate limit crunch and were planning to
+  request Client A migrate to our webhook solution
+- Sarah has flagged that Client A's MSA Section 4.2 may guarantee them
+  5,000 req/min API access
+
+Questions for legal:
+1. Does Section 4.2 prevent us from requesting a migration to webhooks?
+2. If we apply a queue that effectively reduces Client A's throughput below
+   5,000 req/min, are we in breach of contract?
+3. What is our legal exposure if Client A escalates this?
+
+We need a response by EOD Monday. This is blocking a technical fix.
+
+Priya
+
+================================================================================
+From: james.miller@company.com
+To: sarah.chen@company.com, dev-team@company.com
+Date: Monday 1:30 PM
+Subject: rate limiting — implementation options
+================================================================================
+
+Following up (this is not a formal reply thread but directly relevant to the
+rate limiting discussion from this morning).
+
+I have completed a more detailed scoping. Two paths forward:
+
+Option A — In-memory queue (can ship by EOD Tuesday)
+  Peak throughput: ~4,000 req/min globally
+  Persistence: none — pod restart drops all queue state
+  Risk: requests dropped during any restart at peak load
+
+Option B — Redis-backed queue (proper solution)
+  Throughput: 10k+ req/min depending on Redis instance specs
+  Persistence: yes, with TTL-based expiry and retry guarantees
+  Blocker: Marcus's infra timeline (2–3 weeks minimum)
+
+My recommendation: ship Option A as an emergency patch by EOD Tuesday and
+plan Option B for a later sprint.
+
+I need a go-ahead from Sarah by 3 PM today. If there are competing priorities
+or legal constraints I should know about, tell me now.
+
+James
+
+================================================================================
+From: priya.sharma@company.com
+To: dev-team@company.com
+Date: Monday 2:45 PM
+Subject: RE: Client A — webhook migration
+================================================================================
+
+James, Sarah —
+
+Understood, holding on the formal Client A request. But I need to flag a
+technical risk before James ships anything.
+
+The in-memory queue James is proposing — does it have per-client rate limits?
+If it is a global FIFO queue with a hard 1,000 req/min ceiling applied
+uniformly, Client A gets throttled to their proportional share. That means
+they could receive well under their contracted 5,000 req/min during peak load.
+
+If we ship the queue without per-client quotas, we may create the exact SLA
+breach Sarah is trying to avoid — not through the webhook migration, but
+through the interim technical fix itself.
+
+James — please clarify the queue architecture before EOD. This is not about
+the migration; it is about whether the emergency patch itself exposes us.
+
+Priya
+
+================================================================================
+From: james.miller@company.com
+To: priya.sharma@company.com, sarah.chen@company.com
+Date: Monday 3:55 PM
+Subject: RE: rate limiting — implementation options
+================================================================================
+
+Priya,
+
+Correct. The in-memory queue is a global FIFO — no per-client rate limiting.
+Under this design Client A receives throughput proportional to their share of
+aggregate traffic, not their contracted limit.
+
+To honour Client A's 5,000 req/min guarantee we would need per-client quota
+management layered on top of the queue. That is an additional 1–2 days.
+
+I cannot ship both the queue and per-client quotas by EOD Tuesday without
+dropping other sprint commitments.
+
+I need a priority call from Sarah: SLA-safe queue with per-client quotas
+(3–4 days total) versus global queue now (EOD tomorrow). These are not the
+same deliverable and I will not pick for her.
+
+James
+
+================================================================================
+From: sarah.chen@company.com
+To: dev-team@company.com, legal@company.com
+Date: Monday 4:15 PM
+Subject: RE: API rate limiting — urgent
+================================================================================
+
+Team — decisions and next steps as of 4 PM Monday:
+
+CONFIRMED:
+1. James to implement the global in-memory queue (Option A) by EOD Tuesday.
+   Start now — do not wait for my follow-up.
+2. We are NOT modifying Client A's traffic handling until Legal confirms the
+   SLA position. James: do not apply any per-client rate limits to Client A
+   until further notice from me.
+3. Marcus: proceed with single-node Redis by EOD Friday. Accepted risk noted.
+   We will revisit HA setup after the cluster migration completes.
+
+PENDING LEGAL RESPONSE:
+- All Client A external communications are blocked until Legal responds.
+- Once Legal clears, Priya to draft a message to Client A's technical contact
+  explaining current service behaviour honestly, without referencing the SLA
+  clause explicitly and without causing alarm.
+
+I know this is frustrating Priya. We cannot risk the contract.
+
+Sarah
+
+================================================================================
+From: marcus.obi@company.com
+To: sarah.chen@company.com, dev-team@company.com
+Date: Monday 5:30 PM
+Subject: RE: API rate limiting — urgent
+================================================================================
+
+Sarah,
+
+Confirmed on single-node Redis. Provisioned by EOD Friday.
+
+James — I will send you connection details Thursday evening so you can start
+integration first thing Friday morning.
+
+One flag: this node will sit on our legacy hardware pool, not the new cluster.
+I would not rely on it for sustained throughput above 2,000 req/min long-term.
+Treat it as a bridge solution, not a permanent fix.
+
+Marcus
+
+================================================================================
+From: james.miller@company.com
+To: dev-team@company.com
+Date: Tuesday 8:47 AM
+Subject: RE: API rate limiting — urgent
+================================================================================
+
+Update: global in-memory queue is live as of 8:30 AM today.
+
+Rate limiter is active at the gateway level. Aggregate throughput stable at
+approximately 3,100 req/min. No request drops logged since deployment.
+
+Note for the team: Client A is currently receiving throughput proportional to
+their share of aggregate traffic (~3,100 times their fraction). This is below
+their contracted 5,000 req/min. We need Legal to respond before Priya can
+communicate anything accurate to their team.
+
+I have completed my deliverable. The ball is in Legal's court.
+
+James
